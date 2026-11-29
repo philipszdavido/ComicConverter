@@ -10,9 +10,10 @@ rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 
 # --- Compile
+SOURCES=(Sources/*/*.swift)
 swiftc -parse-as-library -O \
   -target "${ARCH}-apple-macos13.0" \
-  ComicConverter.swift \
+  "${SOURCES[@]}" \
   -o "$APP/Contents/MacOS/ComicConverter"
 
 # --- App icon (AppIcon.png -> AppIcon.icns)

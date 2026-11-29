@@ -22,6 +22,9 @@ open ComicConverter.app
 
 The icon is generated from `AppIcon.png`. To regenerate it: `python3 make_icon.py` (requires Pillow).
 
+Source files are organized under `Sources/` by app entry point, models, services,
+view models, and SwiftUI views.
+
 ## Author
 
 [Nnamdi Chidume](https://github.com/philipszdavido)
