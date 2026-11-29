@@ -3,22 +3,56 @@ import PDFKit
 import AppKit
 import UniformTypeIdentifiers
 
+// MARK: - Constants
+
+enum AppInfo {
+    static let name = "Comic Converter"
+    static let author = "Nnamdi Chidume"
+    static let authorURL = URL(string: "https://github.com/philipszdavido")!
+    static let repoURL = URL(string: "https://github.com/philipszdavido/ComicConverter")!
+}
+
 // MARK: - Models
 
 enum OutputMode: String, CaseIterable, Identifiable {
-    case pdf = "Convert to PDF"
-    case images = "Extract images"
-    case both = "PDF + keep images"
+    case pdf = "PDF"
+    case images = "Images"
+    case both = "PDF + Images"
+
     var id: String { rawValue }
+
+    var detail: String {
+        switch self {
+        case .pdf: return "Combine all pages into a single PDF."
+        case .images: return "Extract the page images into a folder."
+        case .both: return "Create a PDF and keep the extracted images."
+        }
+    }
+}
+
+struct ConversionResult {
+    let message: String
+    let reveal: URL
 }
 
 struct ComicItem: Identifiable {
     enum Status {
-        case pending, working, done(String), failed(String)
+        case pending
+        case working
+        case done(ConversionResult)
+        case failed(String)
     }
+
     let id = UUID()
     let url: URL
+    let sizeText: String
     var status: Status = .pending
+
+    init(url: URL) {
+        self.url = url
+        let bytes = (try? url.resourceValues(forKeys: [.fileSizeKey]))?.fileSize ?? 0
+        self.sizeText = ByteCountFormatter.string(fromByteCount: Int64(bytes), countStyle: .file)
+    }
 }
 
 enum ComicError: LocalizedError {
@@ -45,8 +79,8 @@ enum ComicConverter {
     static let archiveExts: Set<String> = ["cbz", "cbr", "cb7", "cbt", "zip", "rar", "7z"]
     static let imageExts: Set<String> = ["jpg", "jpeg", "png", "gif", "webp", "tif", "tiff", "bmp", "heic"]
 
-    /// Runs on a background thread. Returns a short success message.
-    static func process(archive: URL, mode: OutputMode, outputDir: URL?) throws -> String {
+    /// Runs on a background thread.
+    static func process(archive: URL, mode: OutputMode, outputDir: URL?) throws -> ConversionResult {
         let fm = FileManager.default
         let destDir = outputDir ?? archive.deletingLastPathComponent()
         let base = archive.deletingPathExtension().lastPathComponent
@@ -69,16 +103,20 @@ enum ComicConverter {
         let images = imageFiles(in: workDir)
         guard !images.isEmpty else { throw ComicError.noImages }
 
-        var message: String
+        let result: ConversionResult
         if mode == .images {
-            message = "\(images.count) images saved to \(workDir.lastPathComponent)/"
+            result = ConversionResult(
+                message: "\(images.count) images saved to “\(workDir.lastPathComponent)”",
+                reveal: workDir)
         } else {
             let pdfURL = uniqueURL(in: destDir, name: base, ext: "pdf")
             try makePDF(from: images, to: pdfURL)
-            message = "\(pdfURL.lastPathComponent) (\(images.count) pages)"
+            result = ConversionResult(
+                message: "\(pdfURL.lastPathComponent) · \(images.count) pages",
+                reveal: pdfURL)
         }
         succeeded = true
-        return message
+        return result
     }
 
     // MARK: Extraction
@@ -173,6 +211,44 @@ enum ComicConverter {
     }
 }
 
+// MARK: - About panel
+
+enum AboutPanel {
+    static func show() {
+        let para = NSMutableParagraphStyle()
+        para.alignment = .center
+        para.lineSpacing = 3
+
+        let base: [NSAttributedString.Key: Any] = [
+            .font: NSFont.systemFont(ofSize: 11),
+            .foregroundColor: NSColor.secondaryLabelColor,
+            .paragraphStyle: para
+        ]
+
+        func link(_ text: String, _ url: URL) -> NSAttributedString {
+            var attrs = base
+            attrs[.link] = url
+            return NSAttributedString(string: text, attributes: attrs)
+        }
+
+        let credits = NSMutableAttributedString()
+        credits.append(NSAttributedString(
+            string: "Convert comic archives (CBZ, CBR) into PDFs.\n\nCreated by ",
+            attributes: base))
+        credits.append(link(AppInfo.author, AppInfo.authorURL))
+        credits.append(NSAttributedString(string: "\n", attributes: base))
+        credits.append(link("github.com/philipszdavido/ComicConverter", AppInfo.repoURL))
+
+        NSApp.orderFrontStandardAboutPanel(options: [
+            .applicationName: AppInfo.name,
+            .applicationVersion: "1.0",
+            .version: "1",
+            .credits: credits
+        ])
+        NSApp.activate(ignoringOtherApps: true)
+    }
+}
+
 // MARK: - View model
 
 @MainActor
@@ -183,6 +259,15 @@ final class Model: ObservableObject {
     @Published var isRunning = false
     @Published var targeted = false
 
+    var pendingCount: Int {
+        items.filter {
+            switch $0.status {
+            case .done: return false
+            default: return true
+            }
+        }.count
+    }
+
     func add(_ urls: [URL]) {
         for u in urls {
             let ext = u.pathExtension.lowercased()
@@ -190,6 +275,14 @@ final class Model: ObservableObject {
             guard !items.contains(where: { $0.url == u }) else { continue }
             items.append(ComicItem(url: u))
         }
+    }
+
+    func remove(_ id: UUID) {
+        items.removeAll { $0.id == id }
+    }
+
+    func clear() {
+        items.removeAll()
     }
 
     func chooseFiles() {
@@ -227,14 +320,14 @@ final class Model: ObservableObject {
                 items[idx].status = .working
                 let url = items[idx].url
 
-                let result = await Task.detached(priority: .userInitiated) { () -> Result<String, Error> in
+                let result = await Task.detached(priority: .userInitiated) { () -> Result<ConversionResult, Error> in
                     Result { try ComicConverter.process(archive: url, mode: mode, outputDir: outDir) }
                 }.value
 
                 if let i = items.firstIndex(where: { $0.id == id }) {
                     switch result {
-                    case .success(let msg): items[i].status = .done(msg)
-                    case .failure(let err): items[i].status = .failed(err.localizedDescription)
+                    case .success(let r): items[i].status = .done(r)
+                    case .failure(let e): items[i].status = .failed(e.localizedDescription)
                     }
                 }
             }
@@ -243,89 +336,67 @@ final class Model: ObservableObject {
     }
 }
 
-// MARK: - UI
+// MARK: - Views
 
 struct ContentView: View {
     @StateObject private var model = Model()
 
     var body: some View {
-        VStack(spacing: 14) {
-            dropArea
-
-            Picker("", selection: $model.mode) {
-                ForEach(OutputMode.allCases) { Text($0.rawValue).tag($0) }
-            }
-            .pickerStyle(.segmented)
-            .labelsHidden()
-
-            HStack {
-                Text("Save to:").foregroundStyle(.secondary)
-                Text(model.outputDir?.path ?? "Same folder as each file")
-                    .lineLimit(1)
-                    .truncationMode(.middle)
-                Spacer()
-                Button("Choose…") { model.chooseOutputDir() }
-                if model.outputDir != nil {
-                    Button("Reset") { model.outputDir = nil }
-                }
-            }
-
-            HStack {
-                Button("Add Files…") { model.chooseFiles() }
-                Button("Clear") { model.items.removeAll() }
-                    .disabled(model.items.isEmpty || model.isRunning)
-                Spacer()
-                if model.isRunning { ProgressView().controlSize(.small) }
-                Button("Convert") { model.convertAll() }
-                    .keyboardShortcut(.defaultAction)
-                    .disabled(model.items.isEmpty || model.isRunning)
-            }
+        VStack(spacing: 0) {
+            header
+            Divider()
+            fileArea
+                .padding(20)
+            Divider()
+            controls
+                .padding(20)
         }
-        .padding(18)
-        .frame(minWidth: 560, minHeight: 440)
+        .frame(minWidth: 640, minHeight: 600)
+        .background(Color(nsColor: .windowBackgroundColor))
     }
 
-    private var dropArea: some View {
+    // MARK: Header
+
+    private var header: some View {
+        HStack(spacing: 14) {
+            Image(nsImage: NSApp.applicationIconImage)
+                .resizable()
+                .frame(width: 44, height: 44)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(AppInfo.name)
+                    .font(.system(size: 18, weight: .semibold))
+                Text("Turn CBZ and CBR comics into PDFs.")
+                    .font(.system(size: 12))
+                    .foregroundStyle(.secondary)
+            }
+            Spacer()
+        }
+        .padding(.horizontal, 20)
+        .padding(.vertical, 14)
+    }
+
+    // MARK: File area
+
+    private var fileArea: some View {
         ZStack {
-            RoundedRectangle(cornerRadius: 12)
-                .strokeBorder(
-                    model.targeted ? Color.accentColor : Color.secondary.opacity(0.4),
-                    style: StrokeStyle(lineWidth: 2, dash: [7])
-                )
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .fill(model.targeted
+                      ? Color.accentColor.opacity(0.08)
+                      : Color(nsColor: .controlBackgroundColor))
 
             if model.items.isEmpty {
-                VStack(spacing: 8) {
-                    Image(systemName: "books.vertical")
-                        .font(.system(size: 36))
-                        .foregroundStyle(.secondary)
-                    Text("Drop .cbz / .cbr files here")
-                        .foregroundStyle(.secondary)
-                }
+                emptyState
             } else {
-                List {
-                    ForEach(model.items) { item in
-                        HStack {
-                            Image(systemName: "book.closed")
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text(item.url.lastPathComponent).lineLimit(1)
-                                statusText(item.status)
-                            }
-                            Spacer()
-                            if !model.isRunning {
-                                Button {
-                                    model.items.removeAll { $0.id == item.id }
-                                } label: {
-                                    Image(systemName: "xmark.circle.fill")
-                                }
-                                .buttonStyle(.plain)
-                                .foregroundStyle(.secondary)
-                            }
-                        }
-                    }
-                }
-                .scrollContentBackground(.hidden)
-                .padding(6)
+                fileList
             }
+
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .strokeBorder(
+                    model.targeted ? Color.accentColor : Color.primary.opacity(0.12),
+                    style: StrokeStyle(lineWidth: model.targeted ? 2 : 1,
+                                       dash: model.items.isEmpty ? [6, 5] : [])
+                )
+                .allowsHitTesting(false)
         }
         .frame(maxHeight: .infinity)
         .onDrop(of: [UTType.fileURL], isTargeted: $model.targeted) { providers in
@@ -346,17 +417,230 @@ struct ContentView: View {
         }
     }
 
+    private var emptyState: some View {
+        VStack(spacing: 10) {
+            Image(systemName: "arrow.down.doc")
+                .font(.system(size: 34, weight: .light))
+                .foregroundStyle(.secondary)
+            Text("Drop comic files here")
+                .font(.system(size: 15, weight: .medium))
+            Text("Supports .cbz and .cbr")
+                .font(.system(size: 12))
+                .foregroundStyle(.secondary)
+            Button("Choose Files…") { model.chooseFiles() }
+                .controlSize(.regular)
+                .padding(.top, 4)
+        }
+    }
+
+    private var fileList: some View {
+        VStack(spacing: 0) {
+            HStack {
+                Text(model.items.count == 1 ? "1 file" : "\(model.items.count) files")
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundStyle(.secondary)
+                Spacer()
+                Button("Add…") { model.chooseFiles() }
+                    .buttonStyle(.borderless)
+                    .disabled(model.isRunning)
+                Button("Clear") { model.clear() }
+                    .buttonStyle(.borderless)
+                    .disabled(model.isRunning)
+            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 10)
+
+            Divider()
+
+            ScrollView {
+                LazyVStack(spacing: 0) {
+                    ForEach(model.items) { item in
+                        ItemRow(item: item, canRemove: !model.isRunning) {
+                            model.remove(item.id)
+                        }
+                        if item.id != model.items.last?.id {
+                            Divider().padding(.leading, 52)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // MARK: Controls
+
+    private var controls: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            VStack(alignment: .leading, spacing: 8) {
+                Text("Output")
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundStyle(.secondary)
+                Picker("", selection: $model.mode) {
+                    ForEach(OutputMode.allCases) { Text($0.rawValue).tag($0) }
+                }
+                .pickerStyle(.segmented)
+                .labelsHidden()
+                Text(model.mode.detail)
+                    .font(.system(size: 11))
+                    .foregroundStyle(.secondary)
+            }
+
+            VStack(alignment: .leading, spacing: 8) {
+                Text("Save to")
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundStyle(.secondary)
+                HStack(spacing: 8) {
+                    HStack(spacing: 8) {
+                        Image(systemName: "folder")
+                            .foregroundStyle(.secondary)
+                        Text(model.outputDir?.path ?? "Same folder as each comic")
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                            .font(.system(size: 12))
+                        Spacer(minLength: 0)
+                    }
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 7)
+                    .background(
+                        RoundedRectangle(cornerRadius: 7, style: .continuous)
+                            .fill(Color(nsColor: .controlBackgroundColor))
+                    )
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 7, style: .continuous)
+                            .strokeBorder(Color.primary.opacity(0.12), lineWidth: 1)
+                    )
+
+                    Button("Change…") { model.chooseOutputDir() }
+                    if model.outputDir != nil {
+                        Button("Reset") { model.outputDir = nil }
+                    }
+                }
+            }
+
+            HStack {
+                Text(statusSummary)
+                    .font(.system(size: 12))
+                    .foregroundStyle(.secondary)
+                Spacer()
+                if model.isRunning {
+                    ProgressView()
+                        .controlSize(.small)
+                        .padding(.trailing, 4)
+                }
+                Button {
+                    model.convertAll()
+                } label: {
+                    Text(convertTitle)
+                        .frame(minWidth: 110)
+                }
+                .buttonStyle(.borderedProminent)
+                .controlSize(.large)
+                .keyboardShortcut(.defaultAction)
+                .disabled(model.pendingCount == 0 || model.isRunning)
+            }
+        }
+    }
+
+    private var convertTitle: String {
+        if model.isRunning { return "Converting…" }
+        switch model.mode {
+        case .images: return "Extract"
+        default: return "Convert"
+        }
+    }
+
+    private var statusSummary: String {
+        if model.items.isEmpty { return "Add files to get started." }
+        if model.isRunning { return "Working…" }
+        let pending = model.pendingCount
+        if pending == 0 { return "All done." }
+        return pending == 1 ? "1 file ready" : "\(pending) files ready"
+    }
+}
+
+struct ItemRow: View {
+    let item: ComicItem
+    let canRemove: Bool
+    let onRemove: () -> Void
+
+    var body: some View {
+        HStack(spacing: 12) {
+            Image(systemName: "book.closed.fill")
+                .font(.system(size: 20))
+                .foregroundStyle(Color.accentColor.opacity(0.85))
+                .frame(width: 28)
+
+            VStack(alignment: .leading, spacing: 3) {
+                Text(item.url.lastPathComponent)
+                    .font(.system(size: 13, weight: .medium))
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                subtitle
+            }
+
+            Spacer(minLength: 8)
+            trailing
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 10)
+    }
+
     @ViewBuilder
-    private func statusText(_ s: ComicItem.Status) -> some View {
-        switch s {
+    private var subtitle: some View {
+        switch item.status {
         case .pending:
-            Text("Ready").font(.caption).foregroundStyle(.secondary)
+            Text(item.sizeText)
+                .font(.system(size: 11))
+                .foregroundStyle(.secondary)
         case .working:
-            Text("Working…").font(.caption).foregroundStyle(.secondary)
-        case .done(let m):
-            Text("✓ \(m)").font(.caption).foregroundStyle(.green)
-        case .failed(let m):
-            Text("✗ \(m)").font(.caption).foregroundStyle(.red)
+            Text("Converting…")
+                .font(.system(size: 11))
+                .foregroundStyle(.secondary)
+        case .done(let r):
+            Text(r.message)
+                .font(.system(size: 11))
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+                .truncationMode(.middle)
+        case .failed(let message):
+            Text(message)
+                .font(.system(size: 11))
+                .foregroundStyle(.red)
+                .lineLimit(2)
+        }
+    }
+
+    @ViewBuilder
+    private var trailing: some View {
+        switch item.status {
+        case .pending:
+            if canRemove {
+                Button(action: onRemove) {
+                    Image(systemName: "xmark.circle.fill")
+                }
+                .buttonStyle(.plain)
+                .foregroundStyle(.tertiary)
+                .help("Remove")
+            }
+        case .working:
+            ProgressView().controlSize(.small)
+        case .done(let r):
+            HStack(spacing: 10) {
+                Button {
+                    NSWorkspace.shared.activateFileViewerSelecting([r.reveal])
+                } label: {
+                    Image(systemName: "magnifyingglass.circle.fill")
+                }
+                .buttonStyle(.plain)
+                .foregroundStyle(.secondary)
+                .help("Show in Finder")
+
+                Image(systemName: "checkmark.circle.fill")
+                    .foregroundStyle(.green)
+            }
+        case .failed:
+            Image(systemName: "exclamationmark.triangle.fill")
+                .foregroundStyle(.orange)
         }
     }
 }
@@ -366,8 +650,19 @@ struct ContentView: View {
 @main
 struct ComicConverterApp: App {
     var body: some Scene {
-        WindowGroup("Comic Converter") {
+        WindowGroup(AppInfo.name) {
             ContentView()
+        }
+        .defaultSize(width: 680, height: 640)
+        .commands {
+            CommandGroup(replacing: .appInfo) {
+                Button("About \(AppInfo.name)") { AboutPanel.show() }
+            }
+            CommandGroup(replacing: .help) {
+                Button("\(AppInfo.name) on GitHub") {
+                    NSWorkspace.shared.open(AppInfo.repoURL)
+                }
+            }
         }
     }
 }

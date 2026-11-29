@@ -1,2 +1,4 @@
 .DS_Store
 ComicConverter.app
+*.icns
+.build/
