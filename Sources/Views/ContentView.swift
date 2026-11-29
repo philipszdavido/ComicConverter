@@ -16,6 +16,14 @@ struct ContentView: View {
         }
         .frame(minWidth: 640, minHeight: 600)
         .background(Color(nsColor: .windowBackgroundColor))
+        .sheet(isPresented: Binding(
+            get: { model.readingPDF != nil },
+            set: { if !$0 { model.readingPDF = nil } }
+        )) {
+            if let url = model.readingPDF {
+                PDFReaderView(url: url)
+            }
+        }
     }
 
     private var header: some View {
@@ -114,9 +122,12 @@ struct ContentView: View {
             ScrollView {
                 LazyVStack(spacing: 0) {
                     ForEach(model.items) { item in
-                        ItemRow(item: item, canRemove: !model.isRunning) {
-                            model.remove(item.id)
-                        }
+                        ItemRow(
+                            item: item,
+                            canRemove: !model.isRunning,
+                            onRemove: { model.remove(item.id) },
+                            onReadPDF: { model.readingPDF = $0 }
+                        )
                         if item.id != model.items.last?.id {
                             Divider().padding(.leading, 52)
                         }

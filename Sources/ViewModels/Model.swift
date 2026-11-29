@@ -9,6 +9,7 @@ final class Model: ObservableObject {
     @Published var outputDir: URL? = nil
     @Published var isRunning = false
     @Published var targeted = false
+    @Published var readingPDF: URL? = nil
 
     var pendingCount: Int {
         items.filter {

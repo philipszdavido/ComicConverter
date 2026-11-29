@@ -5,6 +5,7 @@ struct ItemRow: View {
     let item: ComicItem
     let canRemove: Bool
     let onRemove: () -> Void
+    let onReadPDF: (URL) -> Void
 
     var body: some View {
         HStack(spacing: 12) {
@@ -69,6 +70,17 @@ struct ItemRow: View {
             ProgressView().controlSize(.small)
         case .done(let r):
             HStack(spacing: 10) {
+                if r.reveal.pathExtension.lowercased() == "pdf" {
+                    Button {
+                        onReadPDF(r.reveal)
+                    } label: {
+                        Image(systemName: "book.closed")
+                    }
+                    .buttonStyle(.plain)
+                    .foregroundStyle(.secondary)
+                    .help("Read PDF in Comic Converter")
+                }
+
                 Button {
                     NSWorkspace.shared.activateFileViewerSelecting([r.reveal])
                 } label: {

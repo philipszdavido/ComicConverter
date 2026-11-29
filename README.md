@@ -6,6 +6,7 @@ A small, native macOS app that converts comic archives (`.cbz`, `.cbr`) into PDF
 
 - Drag and drop one or many `.cbz` / `.cbr` files
 - Output as **PDF**, **Images**, or **PDF + Images**
+- Read generated PDFs in the app
 - Pages are naturally sorted (page 2 before page 10)
 - Save next to each comic or to a folder of your choice
 - No dependencies: extraction uses macOS's built-in `bsdtar`
