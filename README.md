@@ -15,11 +15,17 @@ A small, native macOS app that converts comic archives (`.cbz`, `.cbr`) into PDF
 ## Build
 
 Requires macOS 13+ and Xcode or the Command Line Tools (`xcode-select --install`).
+The build produces a universal app for both Apple Silicon (`arm64`) and Intel
+(`x86_64`) Macs, plus a compressed DMG with an Applications shortcut.
 
 ```bash
 ./build.sh
-open ComicConverter.app
+open ComicConverter-universal.dmg
 ```
+
+Drag Comic Converter to Applications from the mounted disk image. The app is
+ad-hoc signed; it is not notarized, so macOS may require approval the first time
+you open it.
 
 The icon is generated from `AppIcon.png`. To regenerate it: `python3 make_icon.py` (requires Pillow).
 

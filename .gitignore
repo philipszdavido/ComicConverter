@@ -2,3 +2,4 @@
 ComicConverter.app
 *.icns
 .build/
+*.dmg

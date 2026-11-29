@@ -1,24 +1,32 @@
 #!/bin/bash
-# Builds ComicConverter.app using only the Swift toolchain (Xcode or Command Line Tools).
+# Builds a universal ComicConverter.app and distributable DMG.
 set -e
 cd "$(dirname "$0")"
 
 APP="ComicConverter.app"
-ARCH="$(uname -m)"
+DMG="ComicConverter-universal.dmg"
+BUILD_DIR="$(mktemp -d)"
+trap 'rm -rf "$BUILD_DIR"' EXIT
 
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 
 # --- Compile
 SOURCES=(Sources/*/*.swift)
-swiftc -parse-as-library -O \
-  -target "${ARCH}-apple-macos13.0" \
-  "${SOURCES[@]}" \
-  -o "$APP/Contents/MacOS/ComicConverter"
+for ARCH in arm64 x86_64; do
+  swiftc -parse-as-library -O \
+    -target "${ARCH}-apple-macos13.0" \
+    "${SOURCES[@]}" \
+    -o "$BUILD_DIR/ComicConverter-$ARCH"
+done
+lipo -create \
+  "$BUILD_DIR/ComicConverter-arm64" \
+  "$BUILD_DIR/ComicConverter-x86_64" \
+  -output "$APP/Contents/MacOS/ComicConverter"
 
 # --- App icon (AppIcon.png -> AppIcon.icns)
 if [ -f AppIcon.png ]; then
-  ICONSET="$(mktemp -d)/AppIcon.iconset"
+  ICONSET="$BUILD_DIR/AppIcon.iconset"
   mkdir -p "$ICONSET"
   for size in 16 32 128 256 512; do
     sips -z $size $size AppIcon.png --out "$ICONSET/icon_${size}x${size}.png" >/dev/null
@@ -56,5 +64,17 @@ codesign --force --deep --sign - "$APP"
 # Refresh Finder's icon cache for this bundle
 touch "$APP"
 
-echo "Built $APP"
-echo "Run with: open $APP"
+# --- Package DMG
+STAGING="$BUILD_DIR/dmg"
+mkdir -p "$STAGING"
+cp -R "$APP" "$STAGING/"
+ln -s /Applications "$STAGING/Applications"
+hdiutil create \
+  -volname "Comic Converter" \
+  -srcfolder "$STAGING" \
+  -ov \
+  -format UDZO \
+  "$DMG"
+
+echo "Built universal $APP"
+echo "Created $DMG"
